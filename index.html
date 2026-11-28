@@ -1102,7 +1102,7 @@ function constDiff(a, b) {   /* RMS of the vector difference over the constituen
 function setRegSrc(v) { REGPREF = v; try { localStorage.setItem("tidara.regsrc", v); } catch (e) {} const s = state.sel; if (s && s.virtual) selectPoint(s.lat, s.lon, false); }
 const fmtLL = (lat, lon) => `${nf(Math.abs(lat), 4)}° ${lat < 0 ? (ID() ? "LS" : "S") : (ID() ? "LU" : "N")}, ${nf(lon, 4)}° ${ID() ? "BT" : "E"}`;
 const altLL = (la, lo) => `<span class="num">${GEO.fmt.DDM(la, lo)}<br>${GEO.fmt.DMS(la, lo)}<br>UTM ${GEO.fmt.UTM(la, lo)}</span>`;
-const fileCode = (s) => s.virtual ? `PT_${s.lat.toFixed(3)}_${s.lon.toFixed(3)}${s.src === "reg" ? "_REG" : ""}` : s.code;
+const fileCode = (s) => (s.virtual ? `PT_${s.lat.toFixed(3)}_${s.lon.toFixed(3)}${s.src === "reg" ? "_REG" : ""}` : s.code) + (s.siteCorr ? "_SC" : "");
 function pointStatic(s) {
   const cl = confClass(s.conf), r = Math.max(1, Math.round(s.conf * 100)), title = { hi: "confHi", md: "confMd", lo: "confLo" }[cl];
   const reg = s.src === "reg";
@@ -1579,6 +1579,7 @@ if (!h0) { let L = null; try { L = localStorage.getItem("tidara.last"); } catch 
   if (L) { const m = /^@(-?[\d.]+),(-?[\d.]+)$/.exec(L); if (byCode[L]) select(byCode[L], !viewBack); else if (m) selectPoint(+m[1], +m[2], !viewBack); } }
 addEventListener("hashchange", () => fromHash(location.hash.slice(1).toUpperCase()));
 </script>
+<script src="assets/sitecheck.js"></script>
 <script>/* beta banner: shown only on the test site syahperdana.github.io/tidara-beta */
 (function () { if (!/^\/tidara-beta(\/|$)/.test(location.pathname)) return;
   var m = document.createElement("meta"); m.name = "robots"; m.content = "noindex"; document.head.appendChild(m);
