@@ -36,6 +36,11 @@
       scApplied: "Site correction in use (from your gauge, {d}). Predictions, tidal levels and exports for this place include it.",
       scNoteOff: "Offset only applies to heights above chart datum (LAT).", scCorrName: "{n} (site-corrected)",
       scLevelOnly: "Datum offset needs a levelled sensor.", scShortOnly: "Amplitude and timing need at least 25 hours.",
+      scZ_feed: "Saved real-time feed offset", scXlsx: "Could not read this Excel file. Save it as CSV and try again.",
+      fdT: "Real-time feed", fdLbl: "Feed offset (m)", fdHint: "A reading from this station's real-time feed minus this value is the height above chart datum (LAT). Saved in this browser only.",
+      fdSave: "Save", fdClear: "Clear", fdCol: "Feed", fdNow: "≈ {v} m in the real-time feed", fdFrom: "Save as real-time feed offset",
+      fdSaved: "Feed offset saved: {v} m. Feed reading − {v} m = height above LAT.", fdNeed: "Compare an unlevelled record (sensor zero not levelled) from the feed first.",
+      fdAbout: "Estimated from {d}: the feed's mean level minus Tidara's MSL above LAT. Check it with a longer record; weather can move it by a few centimetres.",
     },
     id: {
       siteNav: "Cek lokasi", siteT: "Cek lokasi dengan alat ukur Anda",
@@ -68,6 +73,11 @@
       scApplied: "Koreksi lokasi aktif (dari alat ukur Anda, {d}). Prediksi, level pasut, dan ekspor untuk tempat ini sudah memakainya.",
       scNoteOff: "Offset hanya berlaku untuk tinggi di atas chart datum (LAT).", scCorrName: "{n} (terkoreksi lokasi)",
       scLevelOnly: "Selisih datum membutuhkan sensor yang disipat datar.", scShortOnly: "Amplitudo dan waktu butuh minimal 25 jam.",
+      scZ_feed: "Offset feed real-time tersimpan", scXlsx: "Berkas Excel ini tidak dapat dibaca. Simpan sebagai CSV lalu coba lagi.",
+      fdT: "Feed real-time", fdLbl: "Offset feed (m)", fdHint: "Bacaan feed real-time stasiun ini dikurangi nilai ini adalah tinggi di atas chart datum (LAT). Hanya tersimpan di peramban ini.",
+      fdSave: "Simpan", fdClear: "Hapus", fdCol: "Feed", fdNow: "≈ {v} m pada feed real-time", fdFrom: "Simpan sebagai offset feed real-time",
+      fdSaved: "Offset feed tersimpan: {v} m. Bacaan feed − {v} m = tinggi di atas LAT.", fdNeed: "Bandingkan dulu rekaman feed yang belum disipat datar (nol sensor belum disipat datar).",
+      fdAbout: "Diperkirakan dari {d}: rata-rata muka air feed dikurangi MSL di atas LAT menurut Tidara. Cek dengan rekaman yang lebih panjang; cuaca dapat menggesernya beberapa sentimeter.",
     },
   };
   for (const lg of ["en", "id"]) Object.assign(I18N[lg], L[lg]);
@@ -111,12 +121,54 @@
     return { rows, cols, names: cols.map((k) => (header && header[k]) || `#${k + 1}`) };
   }
 
+  /* ---------- Excel (.xlsx) reader: first worksheet to CSV text, no library ---------- */
+  async function xlsxToCsv(buf) {
+    const u8 = new Uint8Array(buf), dv = new DataView(buf), td = new TextDecoder();
+    let eocd = -1; for (let i = u8.length - 22; i >= Math.max(0, u8.length - 70000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error("zip");
+    const files = {}; let p = dv.getUint32(eocd + 16, true); const n = dv.getUint16(eocd + 10, true);
+    for (let k = 0; k < n; k++) {
+      const meth = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), lo = dv.getUint32(p + 42, true);
+      files[td.decode(u8.subarray(p + 46, p + 46 + nl))] = { meth, csize, lo }; p += 46 + nl + xl + cl;
+    }
+    const get = async (name) => { const f = files[name]; if (!f) return null;
+      const nl = dv.getUint16(f.lo + 26, true), xl = dv.getUint16(f.lo + 28, true), data = u8.subarray(f.lo + 30 + nl + xl, f.lo + 30 + nl + xl + f.csize);
+      if (f.meth === 0) return td.decode(data);
+      const st = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw")); return await new Response(st).text(); };
+    const X = (txt) => new DOMParser().parseFromString(txt, "application/xml");
+    const ss = []; const sst = await get("xl/sharedStrings.xml");
+    if (sst) for (const si of X(sst).getElementsByTagName("si")) ss.push([...si.getElementsByTagName("t")].map((e) => e.textContent).join(""));
+    let sheet = "xl/worksheets/sheet1.xml";
+    if (!files[sheet]) sheet = Object.keys(files).filter((f) => /^xl\/worksheets\/[^/]+\.xml$/.test(f)).sort()[0];
+    const doc = X(await get(sheet)), out = [];
+    const colIx = (ref) => { let c = 0; for (const ch of ref.replace(/\d+/g, "")) c = c * 26 + ch.charCodeAt(0) - 64; return c - 1; };
+    for (const row of doc.getElementsByTagName("row")) {
+      const vals = [];
+      for (const c of row.getElementsByTagName("c")) {
+        const tp = c.getAttribute("t"), v = c.getElementsByTagName("v")[0], isel = c.getElementsByTagName("is")[0];
+        let x = v ? v.textContent : isel ? isel.textContent : "";
+        if (tp === "s") x = ss[+x] ?? ""; vals[colIx(c.getAttribute("r") || "A")] = x;
+      }
+      out.push(vals);
+    }
+    // the first column holds Excel serial dates when it is numeric in the date range
+    const isSerial = out.slice(1, 50).some((r) => r[0] && +r[0] > 20000 && +r[0] < 80000);
+    return out.map((r, i) => { const a = [...r].map((x) => (x ?? "").toString().replace(/,/g, " "));
+      if (isSerial && i > 0 && a[0] && !isNaN(+a[0])) { const ms = Math.round((+a[0] - 25569) * 86400) * 1000, d = new Date(ms);
+        a[0] = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`; }
+      return a.join(","); }).join("\n");
+  }
+  async function readAny(file) {
+    if (/\.xlsx$/i.test(file.name)) { try { return await xlsxToCsv(await file.arrayBuffer()); } catch (e) { toast(t("scXlsx")); return ""; } }
+    return await read(file);
+  }
+
   /* ---------- UI ---------- */
   const html = `
 <h3 data-i18n="siteT"></h3>
 <p class="hint" data-i18n="siteIntro" style="margin:0 0 10px"></p>
 <div class="form" id="scForm">
-  <label style="grid-column:1/-1"><span data-i18n="scFile"></span><input type="file" id="scFile" accept=".csv,.txt,.tsv,.dat,.asc"></label>
+  <label style="grid-column:1/-1"><span data-i18n="scFile"></span><input type="file" id="scFile" accept=".csv,.txt,.tsv,.dat,.asc,.xlsx"></label>
   <div class="hint" id="scInfo" style="grid-column:1/-1"></div>
   <label><span data-i18n="scCol"></span><select id="scCol"></select></label>
   <label><span data-i18n="scTz"></span><select id="scTz"></select></label>
@@ -125,10 +177,10 @@
   <label class="scP"><span data-i18n="scRho"></span><input type="number" id="scRho" value="1025" min="990" max="1040" step="1"></label>
   <label class="scPN" style="grid-column:1/-1"><span data-i18n="scAir"></span><select id="scAir"><option value="col"></option><option value="file"></option><option value="none"></option></select></label>
   <label class="scPN scAc"><span data-i18n="scBCol"></span><select id="scBCol"></select></label>
-  <label class="scPN scAf" style="grid-column:1/-1"><span data-i18n="scBFile"></span><input type="file" id="scBFile" accept=".csv,.txt,.tsv,.dat,.asc"></label>
+  <label class="scPN scAf" style="grid-column:1/-1"><span data-i18n="scBFile"></span><input type="file" id="scBFile" accept=".csv,.txt,.tsv,.dat,.asc,.xlsx"></label>
   <label class="scPN scAf"><span data-i18n="scBCol"></span><select id="scBFCol"></select></label>
   <label class="scPN scAc scAf"><span data-i18n="scBUnit"></span><select id="scBUnit"><option value="hPa">hPa / mbar</option><option value="dbar">dbar</option><option value="kPa">kPa</option><option value="psi">psi</option><option value="bar">bar</option></select></label>
-  <label><span data-i18n="scZero"></span><select id="scZero"><option value="no"></option><option value="cd"></option></select></label>
+  <label><span data-i18n="scZero"></span><select id="scZero"><option value="no"></option><option value="cd"></option><option value="feed"></option></select></label>
   <label class="scZ"><span data-i18n="scZh"></span><input type="number" id="scZh" value="0" step="0.001"></label>
   <div class="hint scZ" data-i18n="scZhHint" style="grid-column:1/-1"></div>
   <div class="run"><button class="btn" id="scGo" type="button" data-i18n="scGo" disabled></button></div>
@@ -139,6 +191,7 @@
   <div class="chart" style="height:260px"><canvas id="scChart"></canvas></div>
   <div class="hint" id="scLegend" style="margin-top:4px"></div>
   <ul class="hint" id="scWarn" style="margin:8px 0 0;padding-left:18px"></ul>
+  <div class="run" id="scFeedRow" style="margin-top:8px"><button class="btn ghost" id="scFeed" type="button" data-i18n="fdFrom"></button></div>
   <div class="card" style="margin:12px 0 0;padding:10px 12px">
     <h3 data-i18n="scApplyT"></h3>
     <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:13px">
@@ -171,9 +224,9 @@
   ["scKind", "scAir", "scZero"].forEach((id) => $(id).addEventListener("change", vis));
   function langUI() {
     const o = (id, keys) => [...$(id).options].forEach((op, i) => op.textContent = t(keys[i]));
-    o("scKind", ["scK_lvl", "scK_pv", "scK_pn"]); o("scAir", ["scA_col", "scA_file", "scA_none"]); o("scZero", ["scZ_no", "scZ_cd"]);
+    o("scKind", ["scK_lvl", "scK_pv", "scK_pn"]); o("scAir", ["scA_col", "scA_file", "scA_none"]); o("scZero", ["scZ_no", "scZ_cd", "scZ_feed"]);
     if (SC.file) info(); if (SC.res) show();
-    active();
+    active(); if (typeof feedUI === "function" && state.sel) { feedUI(); datumTable(state.sel); updateNow(); }
   }
   const fmtDT = (ms) => { const p = parts(ms, "0"); return `${p.Y}-${pad(p.M + 1)}-${pad(p.D)} ${pad(p.h)}:${pad(p.m)}`; };
   const fmtStep = (ms) => ms < 60000 ? `${Math.round(ms / 1000)} s` : ms < HOUR ? `${nf(ms / 60000, ms % 60000 ? 1 : 0)} min` : `${nf(ms / HOUR, 1)} h`;
@@ -186,7 +239,7 @@
   const read = (file) => new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.readAsText(file); });
   $("scFile").addEventListener("change", async (e) => {
     const file = e.target.files[0]; if (!file) return;
-    SC.file = parseFile(await read(file)); SC.file.fname = file.name; info();
+    SC.file = parseFile(await readAny(file)); SC.file.fname = file.name; info();
     const f = SC.file; fill("scCol", f); fill("scBCol", f, f.cols[1]);
     const nm = f.names.map((x) => x.toLowerCase()), ib = nm.findIndex((x) => /baro|air|atm/.test(x));
     if (ib >= 0) $("scBCol").value = f.cols[ib];
@@ -196,7 +249,7 @@
   });
   $("scBFile").addEventListener("change", async (e) => {
     const file = e.target.files[0]; if (!file) return;
-    SC.baro = parseFile(await read(file)); if (!SC.baro.rows.length) toast(t("scNoBaro")); fill("scBFCol", SC.baro);
+    SC.baro = parseFile(await readAny(file)); if (!SC.baro.rows.length) toast(t("scNoBaro")); fill("scBFCol", SC.baro);
   });
 
   /* ---------- analysis ---------- */
@@ -228,7 +281,7 @@
     }
     if (T.length < 10) { toast(t("scNoData")); return; }
     if (kind === "pn" && (air === "none" || (air === "file" && !bT))) warns.push("scW_nobaro");
-    const lev = $("scZero").value === "cd", zh = +$("scZh").value || 0;
+    const zsel = $("scZero").value, fo = feedOff(s), lev = zsel === "cd" || (zsel === "feed" && fo != null), zh = zsel === "feed" ? -(fo || 0) : +$("scZh").value || 0;
     if (lev) for (let i = 0; i < Y.length; i++) Y[i] += zh; else warns.push("scW_level");
     const span = T[T.length - 1] - T[0], step = medStep(T.map((x) => [x]));
     if (span < 12.5 * HOUR) warns.push("scW_halfday"); else if (span < 25 * HOUR) warns.push("scW_short");
@@ -264,12 +317,12 @@
     const rms = Math.sqrt(se / n) * 100;
     if (full && (best.a < 0.8 || best.a > 1.25 || Math.abs(best.tau) > 60)) warns.push("scW_odd");
     SC.res = { s, T, Y, PR, CR, R, b, rms, out: out / n, sys: Math.sqrt(sys / n) * 100, noi: Math.sqrt(noi / n) * 100, fit: best, lev, full, span, step, warns,
-      off: lev ? best.m - s.mslLat : null, fname: f.fname };
+      off: lev ? best.m - s.mslLat : null, feed: best.m - s.mslLat, fname: f.fname };
     show();
   }
   function show() {
     const r = SC.res; $("scOut").hidden = false;
-    const good = r.rms <= r.b && r.out <= 0.1;
+    const good = r.rms <= r.b && r.out <= 0.35;   // the band is an RMS (1 sigma): about a third of readings fall outside it even when all is well
     $("scVerdict").className = "conf " + (good ? "c-hi" : "c-lo");
     $("scVT").textContent = t(good ? "scGoodT" : "scBadT");
     $("scVP").textContent = t(good ? "scGoodP" : "scBadP", { r: nf(r.rms, 1), b: r.b }) + (good ? "" : " " + t(r.sys >= r.noi ? "scWhyTide" : "scWhyWx"));
@@ -281,6 +334,7 @@
       cell("scSys", `${nf(r.sys, 1)} cm`) + cell("scNoise", `${nf(r.noi, 1)} cm`);
     $("scWarn").innerHTML = r.warns.map((w) => `<li>${t(w)}</li>`).join("");
     $("scLegend").innerHTML = `<span style="color:${C.ink}">■</span> ${t("scLeg_obs")} &nbsp; <span style="color:${C.accent}">■</span> ${t("scLeg_pred")} &nbsp; <span style="color:#e0782f">■</span> ${t("scLeg_cor")} &nbsp; <span style="color:${C.muted}">■</span> ${t("scLeg_res")} (±${r.b} cm)`;
+    $("scFeedRow").hidden = r.s.virtual || r.lev;
     $("scUOff").disabled = !r.lev; $("scUOff").checked = r.lev && $("scUOff").checked;
     $("scUAmp").disabled = $("scULag").disabled = !r.full; if (!r.full) $("scUAmp").checked = $("scULag").checked = false;
     $("scUHint").textContent = [!r.lev ? t("scLevelOnly") : t("scNoteOff"), !r.full ? t("scShortOnly") : ""].filter(Boolean).join(" ");
@@ -339,6 +393,40 @@
     if (on) $("scActiveP").textContent = t("scApplied", { d: s.siteCorr.from });
   }
 
+  /* ---------- real-time feed offset per station (this browser only) ---------- */
+  const FK = "tidara.feedoff";
+  const feedAll = () => { try { return JSON.parse(localStorage.getItem(FK) || "{}"); } catch (e) { return {}; } };
+  function feedOff(s) { if (!s || s.virtual) return null; const v = feedAll()[s.code]; return v && typeof v.off === "number" ? v.off : null; }
+  function feedSet(s, off, from) { const a = feedAll(); if (off == null) delete a[s.code]; else a[s.code] = { off: +off.toFixed(3), from: from || "", at: new Date().toISOString().slice(0, 10) };
+    try { localStorage.setItem(FK, JSON.stringify(a)); } catch (e) {} feedUI(); datumTable(state.sel); updateNow(); }
+  const fbox = document.createElement("div"); fbox.id = "feedBox"; fbox.style.cssText = "margin-top:12px;padding-top:10px;border-top:1px solid var(--line)";
+  fbox.innerHTML = `<h3 data-i18n="fdT"></h3><div style="display:flex;gap:8px;align-items:end;flex-wrap:wrap">
+    <label class="form" style="display:grid;gap:3px;font-size:11.5px;color:var(--muted)"><span data-i18n="fdLbl"></span><input type="number" id="fdIn" step="0.001" style="width:120px"></label>
+    <button class="btn ghost" id="fdSave" type="button" data-i18n="fdSave"></button><button class="btn ghost" id="fdClear" type="button" data-i18n="fdClear"></button></div>
+    <p class="hint" id="fdHint" style="margin:6px 0 0"></p>`;
+  $("cLevels").appendChild(fbox);
+  const fnow = document.createElement("div"); fnow.className = "lbl"; fnow.id = "feedNow"; fnow.style.marginTop = "2px"; $("nowTrend").after(fnow);
+  function feedUI() {
+    const s = state.sel, st = s && !s.virtual; fbox.hidden = !st; if (!st) { fnow.textContent = ""; return; }
+    const v = feedAll()[s.code], off = feedOff(s);
+    $("fdIn").value = off != null ? off.toFixed(3) : "";
+    $("fdHint").textContent = t("fdHint") + (v && v.from ? " " + t("fdAbout", { d: `${v.from}, ${v.at}` }) : "");
+  }
+  $("fdSave").onclick = () => { const v = parseFloat(String($("fdIn").value).replace(",", ".")); if (state.sel && !isNaN(v)) { feedSet(state.sel.siteBase || state.sel, v, ""); toast(t("fdSaved", { v: nf(v, 3) })); } };
+  $("fdClear").onclick = () => state.sel && feedSet(state.sel.siteBase || state.sel, null);
+  $("scFeed").onclick = () => { const r = SC.res; if (!r || r.lev || r.s.virtual) { toast(t("fdNeed")); return; }
+    feedSet(r.s, r.feed, `${r.fname || "feed"}, ${nf(r.span / DAY, 1)} d`); toast(t("fdSaved", { v: nf(r.feed, 3) })); };
+  const _datumTable = datumTable;
+  datumTable = function (s) {
+    _datumTable(s); const off = feedOff(s && (s.siteBase || s)); if (off == null) return;
+    const tb = $("pDatums"); const hr = tb.rows[0]; if (!hr) return; hr.insertAdjacentHTML("beforeend", `<th class="r">${t("fdCol")}</th>`);
+    const rows = ["HAT", "MHWS", "MHWN", "MSL", "MLWN", "MLWS", "LAT"];
+    rows.forEach((k, i) => { const v = (k === "MSL" ? 0 : s.datums[k]) + s.mslLat + off; const tr = tb.rows[i + 1]; if (tr) tr.insertAdjacentHTML("beforeend", `<td class="r">${nf(v, 3)}</td>`); });
+  };
+  const _updateNow = updateNow;
+  updateNow = function () { _updateNow(); const s = state.sel; const off = feedOff(s && (s.siteBase || s));
+    fnow.textContent = off == null ? "" : t("fdNow", { v: nf(E.height(s, state.t) + s.mslLat + off) }); };
+
   /* hooks into the main script */
   const _select = select;
   select = function (s, fly) {
@@ -347,10 +435,10 @@
     if (!same) { SC.res = null; SC.file = null; SC.baro = null; $("scOut").hidden = true; $("scInfo").textContent = ""; $("scGo").disabled = true;
       $("scFile").value = ""; $("scBFile").value = ""; $("scCol").innerHTML = ""; }
     $("scTz").innerHTML = tzOptions(s.tz); $("scTz").value = "0";
-    active();
+    active(); feedUI(); datumTable(state.sel); updateNow();
   };
   const _applyLang = applyLang;
   applyLang = function () { _applyLang(); langUI(); };
   applyLang(); vis();
-  if (state.sel) { $("scTz").innerHTML = tzOptions(state.sel.tz); $("scTz").value = "0"; } else $("scTz").innerHTML = tzOptions(7);
+  if (state.sel) { $("scTz").innerHTML = tzOptions(state.sel.tz); $("scTz").value = "0"; feedUI(); datumTable(state.sel); updateNow(); } else $("scTz").innerHTML = tzOptions(7);
 })();
