@@ -8,7 +8,7 @@
     en: {
       siteNav: "Site check", siteT: "Site check with your own gauge",
       siteIntro: "Load a short record from a temporary tide gauge in your survey area. Tidara compares it with this prediction, shows the difference against the confidence band and can turn it into a site correction.",
-      scFile: "Gauge record (CSV or text)", scCol: "Value column", scKind: "Record type",
+      scFile: "Gauge record (CSV, text or Excel)", scCol: "Value column", scKind: "Record type",
       scK_lvl: "Water level in metres", scK_pv: "Pressure, vented sensor (water only)", scK_pn: "Pressure, non-vented sensor (water + air)",
       scUnit: "Pressure unit", scRho: "Water density (kg/m³)", scAir: "Air pressure (barometer)",
       scA_col: "A column in this file", scA_file: "A separate barometer file", scA_none: "Not available (1013.25 hPa assumed)",
@@ -41,7 +41,7 @@
     id: {
       siteNav: "Cek lokasi", siteT: "Cek lokasi dengan alat ukur Anda",
       siteIntro: "Muat rekaman singkat dari alat ukur pasut sementara di area survei Anda. Tidara membandingkannya dengan prediksi ini, menampilkan selisihnya terhadap rentang keyakinan, dan dapat mengubahnya menjadi koreksi lokasi.",
-      scFile: "Rekaman alat ukur (CSV atau teks)", scCol: "Kolom nilai", scKind: "Jenis rekaman",
+      scFile: "Rekaman alat ukur (CSV, teks atau Excel)", scCol: "Kolom nilai", scKind: "Jenis rekaman",
       scK_lvl: "Tinggi muka air dalam meter", scK_pv: "Tekanan, sensor vented (air saja)", scK_pn: "Tekanan, sensor non-vented (air + udara)",
       scUnit: "Satuan tekanan", scRho: "Densitas air (kg/m³)", scAir: "Tekanan udara (barometer)",
       scA_col: "Kolom di berkas ini", scA_file: "Berkas barometer terpisah", scA_none: "Tidak ada (diasumsikan 1013,25 hPa)",
@@ -350,7 +350,9 @@
     g.fillStyle = C.muted; g.fillText(`±${r.b} cm`, 4, yr(0));
     const line = (arr, y, col, wd) => { g.strokeStyle = col; g.lineWidth = wd; g.beginPath(); let on = false;
       const stp = Math.max(1, Math.floor(r.T.length / (w * 2)));
-      for (let i = 0; i < r.T.length; i += stp) { const v = arr[i]; if (isNaN(v)) { on = false; continue; } const X = xs(r.T[i]), Yv = y(v); if (on) g.lineTo(X, Yv); else { g.moveTo(X, Yv); on = true; } } g.stroke(); };
+      const gap = Math.max(3 * r.step, 10 * 60000) * stp; let tp = -1e18;
+      for (let i = 0; i < r.T.length; i += stp) { const v = arr[i]; if (isNaN(v) || r.T[i] - tp > gap) on = false; tp = r.T[i]; if (isNaN(v)) continue;
+        const X = xs(r.T[i]), Yv = y(v); if (on) g.lineTo(X, Yv); else { g.moveTo(X, Yv); on = true; } } g.stroke(); };   // gaps in the record stay gaps
     line(r.PR, ys, C.accent, 1.6); line(r.CR, ys, "#e0782f", 1.2); line(r.Y, ys, C.ink, 1.1); line(r.R, yr, C.muted, 1);
     // time ticks
     g.fillStyle = C.muted; g.textBaseline = "top"; g.strokeStyle = C.line;
